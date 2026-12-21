@@ -3,40 +3,71 @@ const path = require('path');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const dotenv = require('dotenv');
+const { getDbConfig } = require('../config/db');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-async function main() {
-  const host = process.env.DB_HOST || 'localhost';
-  const port = Number(process.env.DB_PORT || 3306);
-  const user = process.env.DB_USER || 'root';
-  const password = process.env.DB_PASSWORD || '';
-  const dbName = process.env.DB_NAME || 'surplus_food_portal';
+async function initDatabase({ reset = false } = {}) {
+  const cfg = getDbConfig();
+  const dbName = cfg.database;
 
-  console.log(`Connecting to MySQL at ${user}@${host}:${port}...`);
+  console.log(`Connecting to MySQL at ${cfg.user}@${cfg.host}:${cfg.port}/${dbName}...`);
 
-  const connection = await mysql.createConnection({
-    host,
-    port,
-    user,
-    password,
-    multipleStatements: true,
-    timezone: 'local',
-    allowPublicKeyRetrieval: true,
-  });
+  let connection;
+  if (reset) {
+    connection = await mysql.createConnection({
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
+      ssl: cfg.ssl,
+      multipleStatements: true,
+      timezone: 'local',
+      allowPublicKeyRetrieval: true,
+    });
+    await connection.query(`DROP DATABASE IF EXISTS ${connection.escapeId(dbName)}`);
+    await connection.query(
+      `CREATE DATABASE IF NOT EXISTS ${connection.escapeId(dbName)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+    await connection.query(`USE ${connection.escapeId(dbName)}`);
+    console.log(`Dropped and recreated database "${dbName}" for clean reset.`);
+  } else {
+    try {
+      connection = await mysql.createConnection({
+        ...cfg,
+        multipleStatements: true,
+        timezone: 'local',
+        allowPublicKeyRetrieval: true,
+      });
+    } catch (err) {
+      if (err.code === 'ER_BAD_DB_ERROR') {
+        connection = await mysql.createConnection({
+          host: cfg.host,
+          port: cfg.port,
+          user: cfg.user,
+          password: cfg.password,
+          ssl: cfg.ssl,
+          multipleStatements: true,
+          timezone: 'local',
+          allowPublicKeyRetrieval: true,
+        });
+        await connection.query(
+          `CREATE DATABASE IF NOT EXISTS ${connection.escapeId(dbName)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        );
+        await connection.query(`USE ${connection.escapeId(dbName)}`);
+      } else {
+        throw err;
+      }
+    }
+  }
 
   try {
-    const shouldReset = process.argv.includes('--reset');
-    if (shouldReset) {
-      await connection.query(`DROP DATABASE IF EXISTS ${connection.escapeId(dbName)}`);
-      console.log(`Dropped existing database "${dbName}" for clean reset.`);
-    }
-
     const schemaPath = path.resolve(__dirname, '../../../database/schema.sql');
     let schemaSql = fs.readFileSync(schemaPath, 'utf8');
-    if (dbName !== 'surplus_food_portal') {
-      schemaSql = schemaSql.replace(/surplus_food_portal/g, dbName);
-    }
+    // Strip CREATE DATABASE / USE statements so managed MySQL hosts (like Railway) never fail on DB privileges
+    schemaSql = schemaSql
+      .replace(/CREATE DATABASE IF NOT EXISTS[\s\S]*?;/i, '')
+      .replace(/USE\s+`?\w+`?\s*;/i, '');
 
     await connection.query(schemaSql);
     console.log(`Schema initialized for database "${dbName}".`);
@@ -395,7 +426,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('Database initialization failed:', err.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  initDatabase({ reset: process.argv.includes('--reset') }).catch((err) => {
+    console.error('Database initialization failed:', err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { initDatabase };

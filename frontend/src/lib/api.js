@@ -1,4 +1,4 @@
-const API_BASE = '/api';
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 export async function apiRequest(path, options = {}) {
   const token = localStorage.getItem('sfrp_token');

@@ -1,9 +1,12 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const { pool } = require('./config/db');
+const { initDatabase } = require('./scripts/initDb');
 
-dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const publicRoutes = require('./routes/publicRoutes');
 const authRoutes = require('./routes/authRoutes');
@@ -16,9 +19,13 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
 
+const allowedOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
+  : null;
+
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    origin: allowedOrigins || true,
     credentials: true,
   })
 );
@@ -45,9 +52,24 @@ app.use('/api/volunteer', volunteerRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/notifications', notificationRoutes);
 
-app.use((req, res) => {
+app.use('/api', (req, res) => {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
 });
+
+// Serve built React frontend when deployed as a unified service (e.g. Railway)
+const frontendDistPath = path.resolve(__dirname, '../../frontend/dist');
+const frontendIndexPath = path.join(frontendDistPath, 'index.html');
+
+if (fs.existsSync(frontendIndexPath)) {
+  app.use(express.static(frontendDistPath));
+  app.get('*', (req, res) => {
+    res.sendFile(frontendIndexPath);
+  });
+} else {
+  app.use((req, res) => {
+    res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
+  });
+}
 
 app.use((err, req, res, next) => {
   console.error('[API Error]', err);
@@ -56,6 +78,18 @@ app.use((err, req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Surplus Food Recovery API running at http://localhost:${PORT}`);
-});
+async function startServer() {
+  if (process.env.AUTO_INIT_DB !== 'false') {
+    try {
+      await initDatabase({ reset: false });
+    } catch (err) {
+      console.error('[DB Auto-Init Warning]', err.message);
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Surplus Food Recovery Portal running on port ${PORT}`);
+  });
+}
+
+startServer();
